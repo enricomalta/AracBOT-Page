@@ -7,8 +7,9 @@ __v0_jsx-dev-runtime.ts
 .vercel/
 
 # Environment variables
-.env
-
+*.env
+*.envP
+*.envH
 
 # Common ignores
 node_modules

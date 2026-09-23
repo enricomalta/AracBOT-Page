@@ -1,35 +1,56 @@
 import { NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
 
-const empty = { chart: [], indicators: [], patterns: [], predictions: [], signals: [], executions: [], performance: [], risk: [], accuracy: [], market: {} }
+const empty = { chart: [], indicators: [], patterns: [], predictions: [], signals: [], executions: [], performance: [], risk: [], accuracy: [], market: {}, currentSignal: null, lastRun: null }
 
 export async function GET() {
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) return NextResponse.json({ error: 'Não autenticado' }, { status: 401 })
 
-  const [prices, detected, collected, recipes, runs] = await Promise.all([
+  const [prices, detected, collected, recipes, predictions, runs, suggestions, positions] = await Promise.all([
     supabase.from('price_history').select('timestamp,symbol,timeframe,open,high,low,close,volume').eq('symbol', 'BTCUSDT').order('timestamp', { ascending: false }).limit(200),
-    supabase.from('patterns_detected').select('timestamp,pattern_name,signal_type,confidence,combined_confidence,prediction,timeframe,status,result,profit_loss').order('timestamp', { ascending: false }).limit(50),
+    supabase.from('patterns_detected').select('timestamp,pattern_name,signal_type,confidence,combined_confidence,prediction,timeframe,status,result,profit_loss,price_detection').order('timestamp', { ascending: false }).limit(50),
     supabase.from('collected_signals').select('timestamp,pattern,confidence,signal,price,market_data').order('timestamp', { ascending: false }).limit(50),
     supabase.from('ml_recipe_runs').select('created_at,symbol,timeframe,total_predictions,accuracy').order('created_at', { ascending: false }).limit(50),
+    supabase.from('ml_recipe_predictions').select('timestamp,predicted_direction,actual_direction,confidence,was_correct').order('timestamp', { ascending: false }).limit(50),
     supabase.from('analysis_runs').select('started_at,finished_at,status,summary,error').order('started_at', { ascending: false }).limit(50),
+    supabase.from('trade_suggestions').select('id,symbol,pattern,confidence,entry_price,position_size,quantity,stop_loss,take_profit,status,expires_at').order('created_at', { ascending: false }).limit(20),
+    supabase.from('positions').select('id,symbol,pattern,entry_price,exit_price,quantity,position_size,status,profit_loss,created_at,closed_at').order('created_at', { ascending: false }).limit(20),
   ])
 
-  const errors = [prices, detected, collected, recipes, runs].find((result) => result.error)
-  if (errors?.error) return NextResponse.json({ error: 'Falha ao consultar dados do AracBot' }, { status: 500 })
+  const results = [prices, detected, collected, recipes, predictions, runs, suggestions, positions]
+  const failed = results.find((result) => result.error)
+  if (failed?.error) return NextResponse.json({ error: 'Falha ao consultar dados do AracBot' }, { status: 500 })
+
   const priceRows = [...(prices.data ?? [])].reverse()
   const latest = priceRows.at(-1)
   const previous = priceRows.at(-2)
-  const change = latest && previous ? ((Number(latest.close) - Number(previous.close)) / Number(previous.close)) * 100 : 0
+  const change = latest && previous && Number(previous.close) !== 0 ? ((Number(latest.close) - Number(previous.close)) / Number(previous.close)) * 100 : null
+  const latestSignal = collected.data?.[0] ?? null
+  const latestPattern = detected.data?.[0] ?? null
+  const latestRun = runs.data?.[0] ?? null
+  const latestRecipe = recipes.data?.[0] ?? null
 
   return NextResponse.json({
     ...empty,
     chart: priceRows.map((row) => ({ time: new Date(row.timestamp).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }), price: Number(row.close) })),
-    market: { price: latest ? Number(latest.close) : null, change, volume: latest ? Number(latest.volume) : null, symbol: latest?.symbol ?? 'BTCUSDT', timeframe: latest?.timeframe ?? '1m' },
+    market: { price: latest ? Number(latest.close) : null, change, volume: latest ? Number(latest.volume) : null, symbol: latest?.symbol ?? 'BTCUSDT', timeframe: latest?.timeframe ?? '1m', updatedAt: latest?.timestamp ?? null },
+    indicators: latest ? [['Open', Number(latest.open).toFixed(2), 'Live', 'positive'], ['High', Number(latest.high).toFixed(2), 'Live', 'positive'], ['Low', Number(latest.low).toFixed(2), 'Live', 'neutral'], ['Volume', Number(latest.volume).toLocaleString('en-US'), 'Live', 'positive']] : [],
+    currentSignal: latestSignal ? { signal: latestSignal.signal, confidence: Number(latestSignal.confidence), pattern: latestSignal.pattern, price: Number(latestSignal.price), timestamp: latestSignal.timestamp } : latestPattern ? { signal: latestPattern.prediction, confidence: Number(latestPattern.combined_confidence || latestPattern.confidence), pattern: latestPattern.pattern_name, price: Number(latestPattern.price_detection), timestamp: latestPattern.timestamp } : null,
+    lastRun: latestRun,
+    predictions: (predictions.data ?? []).map((row) => [new Date(row.timestamp).toLocaleString('pt-BR'), latest?.timeframe ?? '1m', latest ? `$${Number(latest.close).toLocaleString('en-US')}` : '—', row.predicted_direction, '—', `${Number(row.confidence).toFixed(1)}%`, row.actual_direction ?? '—', row.was_correct === null ? '—' : row.was_correct ? 'Acerto' : 'Erro', '—', row.was_correct === null ? 'Pending' : 'Validated']),
     patterns: (detected.data ?? []).map((row) => [row.pattern_name, row.timeframe, row.prediction, `${Number(row.combined_confidence || row.confidence).toFixed(1)}%`, new Date(row.timestamp).toLocaleString('pt-BR'), row.status]),
-    signals: (collected.data ?? []).map((row) => [new Date(row.timestamp).toLocaleString('pt-BR'), 'BTCUSDT', row.signal, `${Number(row.confidence).toFixed(1)}%`, `$${Number(row.price).toLocaleString('en-US')}`, row.pattern, 'AracBot', 'Active']),
+    signals: (collected.data ?? []).map((row) => [new Date(row.timestamp).toLocaleString('pt-BR'), row.pattern, row.signal, `${Number(row.confidence).toFixed(1)}%`, `$${Number(row.price).toLocaleString('en-US')}`, row.pattern, 'AracBot', 'Active']),
     performance: (recipes.data ?? []).map((row) => ['ML Recipe', row.timeframe, String(row.total_predictions), `${Number(row.accuracy).toFixed(1)}%`, '—', new Date(row.created_at).toLocaleString('pt-BR')]),
     executions: (runs.data ?? []).map((row) => [new Date(row.started_at).toLocaleString('pt-BR'), row.status, row.finished_at ? 'Concluído' : 'Em execução', 'Supabase', '—', '—', row.error ?? 'Nenhum']),
+    risk: (positions.data ?? []).map((row) => [row.symbol, `${row.status} · ${row.quantity}`]),
+    accuracy: (recipes.data ?? []).map((row) => ({ day: new Date(row.created_at).toLocaleDateString('pt-BR'), value: Number(row.accuracy) })),
+    suggestions: suggestions.data ?? [],
+    positions: positions.data ?? [],
+    recipe: latestRecipe,
   })
 }
+
+export const dynamic = 'force-dynamic'
+export const revalidate = 0
