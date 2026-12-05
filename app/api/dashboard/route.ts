@@ -63,7 +63,15 @@ export async function GET(request: Request) {
 
   return NextResponse.json({
     ...empty,
-    chart: priceRows.map((row) => ({ time: new Date(row.timestamp).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }), price: Number(row.close) })),
+    chart: priceRows.map((row) => {
+      // Para faixas que cruzam o dia (24H/7D/30D) o label precisa incluir a data,
+      // senão o eixo X repete horários ambíguos (ex.: "9h ... 12h ... 9h" do dia seguinte).
+      const showDate = range === '24H' || range === '7D' || range === '30D'
+      const time = showDate
+        ? new Date(row.timestamp).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })
+        : new Date(row.timestamp).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })
+      return { time, price: Number(row.close) }
+    }),
     market: { price: latest ? Number(latest.close) : null, change, volume: latest ? Number(latest.volume) : null, symbol: latest?.symbol ?? 'BTCUSDT', timeframe: latest?.timeframe ?? '1m', updatedAt: latest?.timestamp ?? null },
     indicators: latest ? [['Open', Number(latest.open).toFixed(2), 'Live', 'positive'], ['High', Number(latest.high).toFixed(2), 'Live', 'positive'], ['Low', Number(latest.low).toFixed(2), 'Live', 'neutral'], ['Volume', Number(latest.volume).toLocaleString('en-US'), 'Live', 'positive']] : [],
     currentSignal: latestSignal ? { signal: latestSignal.signal, confidence: Number(latestSignal.confidence), pattern: latestSignal.pattern, price: Number(latestSignal.price), timestamp: latestSignal.timestamp } : latestPattern ? { signal: latestPattern.prediction, confidence: Number(latestPattern.combined_confidence || latestPattern.confidence), pattern: latestPattern.pattern_name, price: Number(latestPattern.price_detection), timestamp: latestPattern.timestamp } : null,
