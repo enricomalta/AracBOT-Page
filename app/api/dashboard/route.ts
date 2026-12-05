@@ -3,25 +3,54 @@ import { createClient } from '@/lib/supabase/server'
 
 const empty = { chart: [], indicators: [], patterns: [], predictions: [], signals: [], executions: [], performance: [], risk: [], accuracy: [], market: {}, currentSignal: null, lastRun: null }
 
-export async function GET() {
-  const supabase = await createClient()
+// Faixas de tempo do gráfico de preço, usadas pelo selector 1H/4H/24H/7D/30D.
+const RANGE_MS: Record<string, number> = {
+  '1H': 3600_000,
+  '4H': 14400_000,
+  '24H': 86400_000,
+  '7D': 604800_000,
+  '30D': 2592000_000,
+}
+
+export async function GET(request: Request) {
+  let supabase
+  try {
+    supabase = await createClient()
+  } catch {
+    return NextResponse.json({ error: 'Supabase não configurado no ambiente. Verifique as variáveis SUPABASE_URL e SUPABASE_ANON_KEY.' }, { status: 503 })
+  }
+
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) return NextResponse.json({ error: 'Não autenticado' }, { status: 401 })
 
-  const [prices, detected, collected, recipes, predictions, runs, suggestions, positions] = await Promise.all([
-    supabase.from('price_history').select('timestamp,symbol,timeframe,open,high,low,close,volume').eq('symbol', 'BTCUSDT').order('timestamp', { ascending: false }).limit(200),
-    supabase.from('patterns_detected').select('timestamp,pattern_name,signal_type,confidence,combined_confidence,prediction,timeframe,status,result,profit_loss,price_detection').order('timestamp', { ascending: false }).limit(50),
-    supabase.from('collected_signals').select('timestamp,pattern,confidence,signal,price,market_data').order('timestamp', { ascending: false }).limit(50),
-    supabase.from('ml_recipe_runs').select('created_at,symbol,timeframe,total_predictions,accuracy').order('created_at', { ascending: false }).limit(50),
-    supabase.from('ml_recipe_predictions').select('timestamp,predicted_direction,actual_direction,confidence,was_correct').order('timestamp', { ascending: false }).limit(50),
-    supabase.from('analysis_runs').select('started_at,finished_at,status,summary,error').order('started_at', { ascending: false }).limit(50),
-    supabase.from('trade_suggestions').select('id,symbol,pattern,confidence,entry_price,position_size,quantity,stop_loss,take_profit,status,expires_at').order('created_at', { ascending: false }).limit(20),
-    supabase.from('positions').select('id,symbol,pattern,entry_price,exit_price,quantity,position_size,status,profit_loss,created_at,closed_at').order('created_at', { ascending: false }).limit(20),
-  ])
+  // range opcional via query string (?range=24H); padrão 1H.
+  const url = new URL(request.url)
+  const range = url.searchParams.get('range') ?? '1H'
+  const rangeMs = RANGE_MS[range] ?? RANGE_MS['1H']
+  const cutoff = new Date(Date.now() - rangeMs).toISOString()
+
+  let prices, detected, collected, recipes, predictions, runs, suggestions, positions
+  try {
+    ;[prices, detected, collected, recipes, predictions, runs, suggestions, positions] = await Promise.all([
+      supabase.from('price_history').select('timestamp,symbol,timeframe,open,high,low,close,volume').eq('symbol', 'BTCUSDT').gte('timestamp', cutoff).order('timestamp', { ascending: false }).limit(500),
+      supabase.from('patterns_detected').select('timestamp,pattern_name,signal_type,confidence,combined_confidence,prediction,timeframe,status,result,profit_loss,price_detection').order('timestamp', { ascending: false }).limit(50),
+      supabase.from('collected_signals').select('timestamp,pattern,confidence,signal,price,market_data').order('timestamp', { ascending: false }).limit(50),
+      supabase.from('ml_recipe_runs').select('created_at,symbol,timeframe,total_predictions,accuracy').order('created_at', { ascending: false }).limit(50),
+      supabase.from('ml_recipe_predictions').select('timestamp,predicted_direction,actual_direction,confidence,was_correct').order('timestamp', { ascending: false }).limit(50),
+      supabase.from('analysis_runs').select('started_at,finished_at,status,summary,error').order('started_at', { ascending: false }).limit(50),
+      supabase.from('trade_suggestions').select('id,symbol,pattern,confidence,entry_price,position_size,quantity,stop_loss,take_profit,status,expires_at').order('created_at', { ascending: false }).limit(20),
+      supabase.from('positions').select('id,symbol,pattern,entry_price,exit_price,quantity,position_size,status,profit_loss,created_at,closed_at').order('created_at', { ascending: false }).limit(20),
+    ])
+  } catch (err) {
+    return NextResponse.json({ error: 'Falha ao consultar dados do AracBot', detail: String(err) }, { status: 502 })
+  }
 
   const results = [prices, detected, collected, recipes, predictions, runs, suggestions, positions]
   const failed = results.find((result) => result.error)
-  if (failed?.error) return NextResponse.json({ error: 'Falha ao consultar dados do AracBot' }, { status: 500 })
+  if (failed?.error) {
+    const detail = Array.isArray(results) ? JSON.stringify(failed.error) : ''
+    return NextResponse.json({ error: 'Falha ao consultar dados do AracBot', detail }, { status: 502 })
+  }
 
   const priceRows = [...(prices.data ?? [])].reverse()
   const latest = priceRows.at(-1)
