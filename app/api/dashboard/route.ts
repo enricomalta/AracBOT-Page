@@ -13,8 +13,43 @@ const RANGE_TO_TIMEFRAME: Record<string, string> = {
   '7D': '7d',
   '30D': '30d',
 }
-// Quantidade de candles exibidos por granulação (suficiente para um gráfico legível).
-const CHART_LIMIT = 200
+// Quantidade de candles de 1h necessários para um lote de cada range
+// (4h = 4 candles de 1h, 24h = 24, 7d = 168, 30d = 720). Usado para agregar
+// candles de 1h quando o Supabase não tem candles na granulação solicitada.
+const RANGE_CANDLES_PER_LOT: Record<string, number> = {
+  '1H': 1,
+  '4H': 4,
+  '24H': 24,
+  '7D': 168,
+  '30D': 720,
+}
+// Candles de 1h suficientes para agregar ranges longos (30D = 720 por lote).
+// 2000 cobre ~83 dias de candles 1h, permitindo vários lotes para 30D/7D/24H/4H.
+const BASE_LIMIT = 2000
+
+// Agrega candles de 1h (mais finos) em lotes do size do timeframe, produzindo
+// candles OHLC da granulação solicitada. Se não houver dados na granulação
+// pedida, o frontend recebe candles agregados e o gráfico não fica vazio.
+function aggregateCandles(rows: any[], candlesPerLote: number) {
+  if (candlesPerLote <= 1) return rows
+  const asc = [...rows].sort((a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime())
+  const lots: any[] = []
+  for (let i = 0; i < asc.length; i += candlesPerLote) {
+    const slice = asc.slice(i, i + candlesPerLote)
+    const closes = slice.map((r) => Number(r.close))
+    lots.push({
+      timestamp: slice[slice.length - 1].timestamp,
+      symbol: slice[0].symbol,
+      timeframe: 'aggregated',
+      open: Number(slice[0].open),
+      high: Math.max(...slice.map((r) => Number(r.high))),
+      low: Math.min(...slice.map((r) => Number(r.low))),
+      close: closes[closes.length - 1],
+      volume: slice.reduce((sum, r) => sum + Number(r.volume || 0), 0),
+    })
+  }
+  return lots
+}
 
 export async function GET(request: Request) {
   let supabase
@@ -31,13 +66,17 @@ export async function GET(request: Request) {
   const url = new URL(request.url)
   const range = url.searchParams.get('range') ?? '1H'
   const timeframe = RANGE_TO_TIMEFRAME[range] ?? RANGE_TO_TIMEFRAME['1H']
+  const candlesPerLote = RANGE_CANDLES_PER_LOT[range] ?? 1
   // Label do eixo X: horário para candles intra-dia; data para candles diários/semanais/mensais.
   const showDate = range === '24H' || range === '7D' || range === '30D'
 
   let prices, detected, collected, recipes, predictions, runs, suggestions, positions
+  let basePrices
   try {
-    ;[prices, detected, collected, recipes, predictions, runs, suggestions, positions] = await Promise.all([
+    // Busca os candles da granulação solicitada E os de 1h (para agregação se necessário).
+    const [pricesRes, baseRes, detected, collected, recipes, predictions, runs, suggestions, positions] = await Promise.all([
       supabase.from('price_history').select('timestamp,symbol,timeframe,open,high,low,close,volume').eq('symbol', 'BTCUSDT').eq('timeframe', timeframe).order('timestamp', { ascending: false }).limit(CHART_LIMIT),
+      supabase.from('price_history').select('timestamp,symbol,timeframe,open,high,low,close,volume').eq('symbol', 'BTCUSDT').eq('timeframe', '1h').order('timestamp', { ascending: false }).limit(BASE_LIMIT),
       supabase.from('patterns_detected').select('timestamp,pattern_name,signal_type,confidence,combined_confidence,prediction,timeframe,status,result,profit_loss,price_detection').order('timestamp', { ascending: false }).limit(50),
       supabase.from('collected_signals').select('timestamp,pattern,confidence,signal,price,market_data').order('timestamp', { ascending: false }).limit(50),
       supabase.from('ml_recipe_runs').select('created_at,symbol,timeframe,total_predictions,accuracy').order('created_at', { ascending: false }).limit(50),
@@ -46,18 +85,27 @@ export async function GET(request: Request) {
       supabase.from('trade_suggestions').select('id,symbol,pattern,confidence,entry_price,position_size,quantity,stop_loss,take_profit,status,expires_at').order('created_at', { ascending: false }).limit(20),
       supabase.from('positions').select('id,symbol,pattern,entry_price,exit_price,quantity,position_size,status,profit_loss,created_at,closed_at').order('created_at', { ascending: false }).limit(20),
     ])
+    prices = pricesRes
+    basePrices = baseRes
   } catch (err) {
     return NextResponse.json({ error: 'Falha ao consultar dados do AracBot', detail: String(err) }, { status: 502 })
   }
 
-  const results = [prices, detected, collected, recipes, predictions, runs, suggestions, positions]
+  // Verificação de erro nas consultas (inclui preços da granulação e de 1h).
+  const results = [prices, basePrices, detected, collected, recipes, predictions, runs, suggestions, positions]
   const failed = results.find((result) => result.error)
   if (failed?.error) {
     const detail = Array.isArray(results) ? JSON.stringify(failed.error) : ''
     return NextResponse.json({ error: 'Falha ao consultar dados do AracBot', detail }, { status: 502 })
   }
 
-  const priceRows = [...(prices.data ?? [])].reverse()
+  // Se o timeframe solicitado não tem candles, agrega os de 1h para essa granulação.
+  let priceRowsData = (prices.data ?? [])
+  if (priceRowsData.length === 0 && (basePrices.data ?? []).length > 0) {
+    priceRowsData = aggregateCandles(basePrices.data, candlesPerLote)
+  }
+
+  const priceRows = [...priceRowsData].reverse()
   const latest = priceRows.at(-1)
   const previous = priceRows.at(-2)
   const change = latest && previous && Number(previous.close) !== 0 ? ((Number(latest.close) - Number(previous.close)) / Number(previous.close)) * 100 : null
