@@ -101,7 +101,7 @@ export async function GET(request: Request) {
 
   return NextResponse.json({
     ...empty,
-    chart: priceRows.map((row) => ({
+    chart: priceRows.map((row: any) => ({
       time: new Date(row.timestamp).toLocaleString('pt-BR'),
       price: Number(row.close),
     })),
@@ -116,13 +116,13 @@ export async function GET(request: Request) {
         ? { signal: latestPattern.prediction, confidence: Number(latestPattern.combined_confidence || latestPattern.confidence), pattern: latestPattern.pattern_name, price: Number(latestPattern.price_detection), timestamp: latestPattern.timestamp }
         : null,
     lastRun: latestRun ?? null,
-    predictions: (predictionsData?.data ?? []).map((row) => [new Date(row.timestamp).toLocaleString('pt-BR'), timeframe, latest ? `$${Number(latest.close).toLocaleString('en-US')}` : '—', row.predicted_direction, '—', `${Number(row.confidence).toFixed(1)}%`, row.actual_direction ?? '—', row.was_correct === null ? '—' : row.was_correct ? 'Acerto' : 'Erro', '—', row.was_correct === null ? 'Pending' : 'Validated']),
-    patterns: (detectedData?.data ?? []).map((row) => [row.pattern_name, row.timeframe, row.prediction, `${Number(row.combined_confidence || row.confidence).toFixed(1)}%`, new Date(row.timestamp).toLocaleString('pt-BR'), row.status]),
-    signals: (collectedData?.data ?? []).map((row) => [new Date(row.timestamp).toLocaleString('pt-BR'), row.pattern, row.signal, `${Number(row.confidence).toFixed(1)}%`, `$${Number(row.price).toLocaleString('en-US')}`, row.pattern, 'AracBot', 'Active']),
-    performance: (recipesData?.data ?? []).map((row) => ['ML Recipe', row.timeframe, String(row.total_predictions), `${Number(row.accuracy).toFixed(1)}%`, '—', new Date(row.created_at).toLocaleString('pt-BR')]),
-    executions: (runsData?.data ?? []).map((row) => [new Date(row.started_at).toLocaleString('pt-BR'), row.status, row.finished_at ? 'Concluído' : 'Em execução', 'Supabase', '—', '—', row.error ?? 'Nenhum']),
-    risk: (positionsData?.data ?? []).map((row) => [row.symbol, `${row.status} · ${row.quantity}`]),
-    accuracy: (recipesData?.data ?? []).map((row) => ({ day: new Date(row.created_at).toLocaleDateString('pt-BR'), value: Number(row.accuracy) })),
+    predictions: (predictionsData?.data ?? []).map((row: any) => [new Date(row.timestamp).toLocaleString('pt-BR'), timeframe, latest ? `$${Number(latest.close).toLocaleString('en-US')}` : '—', row.predicted_direction, '—', `${Number(row.confidence).toFixed(1)}%`, row.actual_direction ?? '—', row.was_correct === null ? '—' : row.was_correct ? 'Acerto' : 'Erro', '—', row.was_correct === null ? 'Pending' : 'Validated']),
+    patterns: (detectedData?.data ?? []).map((row: any) => [row.pattern_name, row.timeframe, row.prediction, `${Number(row.combined_confidence || row.confidence).toFixed(1)}%`, new Date(row.timestamp).toLocaleString('pt-BR'), row.status]),
+    signals: (collectedData?.data ?? []).map((row: any) => [new Date(row.timestamp).toLocaleString('pt-BR'), row.pattern, row.signal, `${Number(row.confidence).toFixed(1)}%`, `$${Number(row.price).toLocaleString('en-US')}`, row.pattern, 'AracBot', 'Active']),
+    performance: (recipesData?.data ?? []).map((row: any) => ['ML Recipe', row.timeframe, String(row.total_predictions), `${Number(row.accuracy).toFixed(1)}%`, '—', new Date(row.created_at).toLocaleString('pt-BR')]),
+    executions: (runsData?.data ?? []).map((row: any) => [new Date(row.started_at).toLocaleString('pt-BR'), row.status, row.finished_at ? 'Concluído' : 'Em execução', 'Supabase', '—', '—', row.error ?? 'Nenhum']),
+    risk: (positionsData?.data ?? []).map((row: any) => [row.symbol, `${row.status} · ${row.quantity}`]),
+    accuracy: (recipesData?.data ?? []).map((row: any) => ({ day: new Date(row.created_at).toLocaleDateString('pt-BR'), value: Number(row.accuracy) })),
     suggestions: suggestionsData?.data ?? [],
     positions: positionsData?.data ?? [],
   })
